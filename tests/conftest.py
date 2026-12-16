@@ -14,7 +14,7 @@ import pytest
 
 ISSUE = "issue #63"
 
-POSIX_UID = "the ChatGPT plan provider calls os.getuid, so it cannot run on Windows"
+POSIX_UID = "the Codex test fixture uses POSIX file permissions and a shebang stub"
 POSIX_MODES = "checks POSIX file modes (0700 folders, 0600 files); Windows uses ACLs"
 TMP_PATH = "hard-codes /tmp, which Windows does not have"
 LOOPBACK = "the no-network guard trips on the Windows event loop's loopback socket pair"

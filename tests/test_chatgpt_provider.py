@@ -31,9 +31,8 @@ from freefall.types import Frame
 STUB = Path(__file__).with_name("codex_stub.py")
 MSGS = [Message("system", "SYSTEM PROMPT"), Message("user", "Task: open a new Safari tab")]
 FRAME = Frame(b"\xff\xd8jpeg", 64, 40, 0.0)
-# Trusting a Codex rests on POSIX owners and mode bits; on Windows none is
-# trusted (test_doctor_without_posix_ownership_checks), and the stub runs by shebang.
-posix_only = pytest.mark.skipif(sys.platform == "win32", reason="no Codex is trusted on Windows yet")
+# The shebang stub cannot represent a registered Store package on Windows.
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="requires POSIX permissions and a shebang stub")
 
 
 @pytest.fixture(autouse=True)
@@ -43,6 +42,9 @@ def _ignore_real_codex_install(monkeypatch):
     installed finds it and tests that expect "not found" fail."""
     real = chatgpt._candidate_dirs
     monkeypatch.setattr(chatgpt, "_candidate_dirs", lambda home: [d for d in real(home) if d.startswith(str(home))])
+    from freefall.providers import _codex_windows
+
+    monkeypatch.setattr(_codex_windows, "_packages", lambda: [])
 
 
 @pytest.fixture
@@ -51,7 +53,7 @@ def codex(tmp_path, monkeypatch):
     Codex a trimmed environment, so the stub's settings travel in a file the
     wrapper loads, not in environment variables."""
     if sys.platform == "win32":
-        pytest.skip("no Codex is trusted on Windows yet")
+        pytest.skip("the fixture requires a shebang stub")
     exe = tmp_path / "bin" / "codex"
     exe.parent.mkdir()
     settings = tmp_path / "stub-settings.json"
@@ -119,7 +121,8 @@ def unexpected_status(_):
 
 
 def test_doctor_without_posix_ownership_checks(tmp_path, monkeypatch):
-    """Windows has no getuid. Neither discovery nor an explicit path can establish trust."""
+    """No native package verification or getuid. Neither lookup can establish trust."""
+    monkeypatch.setattr(chatgpt, "_WINDOWS", False)
     exe = make_exe(tmp_path / "bin/codex")
     monkeypatch.delattr(os, "getuid", raising=False)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)

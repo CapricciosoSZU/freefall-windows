@@ -1,5 +1,68 @@
 # Freefall for Windows
 
+## Windows desktop edition
+
+This checkout includes a Chinese desktop client in `src/freefall/desktop`.
+It embeds the Python planner, uses MSS and SendInput, and runs one task at
+a time with a local risk check. It starts in offline preview mode. The
+separate Rust client and MSI below keep their original headless behavior.
+See [使用说明](DESKTOP.md) for screen sharing, dictation and stop controls.
+
+From the repository root in PowerShell, use a 64-bit python.org installation
+with Tcl/Tk. The extra lock pins the existing microphone extra and PyInstaller
+with its build dependencies. The build script replaces its own output in
+`dist\windows\Freefall`, runs a hidden offline GUI self-test and creates a
+portable zip and SHA-256 file. Close the portable app before rebuilding.
+
+```powershell
+py -3.14 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --only-binary=:all: --require-hashes --no-deps -r scripts/brain-lock-windows.txt -r clients/windows/packaging/desktop-build.txt
+.\clients\windows\packaging\build-desktop.ps1
+```
+
+For source development, set `$env:PYTHONPATH = "$PWD\src"` for the shell and
+run `.\.venv\Scripts\python.exe -m freefall.desktop`. With the dev dependencies
+installed, run `.\.venv\Scripts\python.exe -m pytest tests/test_windows_desktop.py`.
+For the full suite, include Git for Windows' `usr\bin` and `mingw64\bin` in
+the test shell's PATH for the POSIX installer tests.
+
+The `chatgpt:` provider accepts only the registered Store package on Windows.
+The package family and origin come from
+[GetPackagesByPackageFamily](https://learn.microsoft.com/windows/win32/api/appmodel/nf-appmodel-getpackagesbypackagefamily)
+and [GetStagedPackageOrigin](https://learn.microsoft.com/windows/win32/api/appmodel/nf-appmodel-getstagedpackageorigin).
+An explicit Codex path must match its bundled CLI. `--check-codex` checks
+the local account and tool restrictions without a model turn.
+
+## Freefall as a Codex desktop tool
+
+Codex can run the Windows controller directly over stdio. The controller
+does not start the standalone GUI, open a network port or call a second
+model. From the repository root, use a dedicated virtual environment
+outside the checkout. Choose an unused path for a new installation.
+
+```powershell
+$root = Join-Path $HOME ".codex\tools\freefall-windows"
+py -3.14 -m venv $root
+$python = Join-Path $root "Scripts\python.exe"
+& $python -m pip install --only-binary=:all: --require-hashes --no-deps -r scripts/brain-lock-windows.txt
+& $python -m pip install --no-deps --no-build-isolation --no-index .
+codex mcp add freefall -- $python -I -B -X utf8 -m freefall.desktop.mcp
+codex mcp get freefall
+```
+
+Set your desktop tool preference in `~/.codex/AGENTS.md` and open a new
+conversation. Registration alone does not change the tool preference.
+Try `freefall_displays` first. It only returns display IDs and sizes.
+
+* `freefall_status` reports active scopes, remaining time and input permission without reading pixels.
+* `freefall_observe` asks the person at the desktop to choose a sharing duration (5–480 minutes), which displays to share and whether to include native foreground control hints. It sends one full-display JPEG for each request.
+* `freefall_act` takes an intent, the latest single-use frame ID and at most eight commands in JPEG coordinates. First input on each screen needs confirmation. An action can change focus partway through a batch. Observe again before continuing.
+* `freefall_stop` ends sharing. Double-tap Esc for an emergency stop. To uninstall the registration, run `codex mcp remove freefall` and update your tool preference.
+
+[Detailed instructions](../../README.md) · [中文操作指南](../../README.zh-CN.md)
+
+## Rust client
+
 The Windows client: the shared Rust core (`../core`) plus real Windows
 backends. One binary, `freefall-windows`, talks to the brain over the loopback
 WebSocket like the macOS app does.
