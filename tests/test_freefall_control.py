@@ -65,7 +65,12 @@ def env(monkeypatch):
     async def choose(display, screens):
         if not prompt(str(display.display_id)):
             raise PermissionError("sharing declined")
-        return dict(minutes=60, all=getattr(env, "all", False), details=getattr(env, "details", False))
+        return dict(
+            answer=getattr(env, "answer", "allow"),
+            minutes=60,
+            all=getattr(env, "all", False),
+            details=getattr(env, "details", False),
+        )
 
     monkeypatch.setattr(control, "_choose", choose)
     monkeypatch.setattr(control, "_prompt", prompt)
@@ -93,6 +98,142 @@ def test_observe_act_verify_stop(env):
         assert env.released and c._snapshot is None
         with pytest.raises(ValueError):
             await c.act(second["frame_id"], cmds, "again")
+
+    asyncio.run(go())
+
+
+def test_joint_consent_one_prompt_until_stop(env):
+    async def go():
+        c = env.ctl
+        env.answer = "allow_control"
+        for line in ["move 2 3", "click 4 5", 'type "sample"', "scroll 10 10 0 100"]:
+            info, _ = await c.observe()
+            assert info["session"]["input_displays"] == [7]
+            assert info["session"]["input_approved"]
+            assert (await c.act(info["frame_id"], [line], "edit test document"))["completed"] == 1
+        assert len(env.prompts) == 1
+        # A space can activate a button if the target field is unknown.
+        info, _ = await c.observe()
+        await c.act(info["frame_id"], ['type "sample text"'], "edit test document")
+        assert len(env.prompts) == 2 and "the focused element is unknown" in env.prompts[-1]
+        await c.stop()
+        assert (await c.status())["input_displays"] == []
+        env.answer = "allow"
+        info, _ = await c.observe()
+        assert not info["session"]["input_approved"]
+        await c.act(info["frame_id"], ["move 10 10"], "point at a field")
+        assert len(env.prompts) == 4
+        await c.stop()
+
+    asyncio.run(go())
+
+
+def test_joint_consent_respects_display_selection(env, monkeypatch):
+    first = env.screen
+    second = DisplayGeometry(8, 0, 0, 1920, 1080, 1.0, False)
+    screens = [first, second]
+    monkeypatch.setattr(control, "list_displays", lambda: screens)
+    monkeypatch.setattr("freefall.desktop.session.list_displays", lambda: screens)
+
+    async def go():
+        c = env.ctl
+        env.answer = "allow_control"
+        env.all = True
+        for display in (first, second, first):
+            env.screen = display
+            info, _ = await c.observe(display.display_id)
+            assert info["session"]["input_displays"] == [7, 8]
+            await c.act(info["frame_id"], ["move 10 10"], "move pointer")
+        assert len(env.prompts) == 1
+        await c.stop()
+        env.all = False
+        info, _ = await c.observe(7)
+        assert info["session"]["input_displays"] == [7]
+        before_decline = list(env.grabs)
+        env.accept = False
+        with pytest.raises(PermissionError):
+            await c.observe(8)
+        assert len(env.prompts) == 3 and not (await c.status())["active"]
+        assert env.grabs == before_decline
+
+    asyncio.run(go())
+
+
+def test_joint_consent_never_reuses_a_risky_confirmation(env):
+    async def go():
+        c = env.ctl
+        env.answer = "allow_control"
+        info, _ = await c.observe()
+        env.color = "black"
+        with pytest.raises(control.UnstableFrame):
+            await c.act(info["frame_id"], ["press ctrl+w"], "close test tab")
+        assert len(env.prompts) == 2 and "ctrl+w" in env.prompts[-1]
+        assert not env.sink.posted and (await c.status())["input_approved"]
+        with pytest.raises(ValueError, match="consumed"):
+            await c.act(info["frame_id"], ["press ctrl+w"], "close test tab")
+        info, _ = await c.observe()
+        env.accept = False
+        with pytest.raises(RuntimeError):
+            await c.act(info["frame_id"], ["press ctrl+w"], "close test tab")
+        assert len(env.prompts) == 3 and "ctrl+w" in env.prompts[-1]
+        assert not env.sink.posted and not (await c.status())["active"]
+
+    asyncio.run(go())
+
+
+def test_focus_change_stops_batch_but_preserves_authorized_displays(env):
+    async def go():
+        c = env.ctl
+        env.answer = "allow_control"
+        first, _ = await c.observe()
+        post = env.sink.post
+
+        def switch_focus(event):
+            post(event)
+            env.focus = (4, 5)
+
+        env.sink.post = switch_focus
+        with pytest.raises(control.UnstableFrame, match="1 complete"):
+            await c.act(first["frame_id"], ["move 2 3", 'type "unexpected"'], "focus test window")
+        assert [e.kind for e in env.sink.posted] == ["mouse_move"]
+        assert (await c.status())["input_displays"] == [7]
+        with pytest.raises(ValueError, match="consumed"):
+            await c.act(first["frame_id"], ["move 3 4"], "point after focus change")
+        second, _ = await c.observe()
+        await c.act(second["frame_id"], ["move 3 4"], "point after focus change")
+        assert len(env.prompts) == 1
+        await c.stop()
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("reason", ["expired", "escape", "monitor", "user"])
+def test_joint_consent_cannot_survive_stop_or_takeover(env, reason):
+    async def go():
+        c = env.ctl
+        env.answer = "allow_control"
+        info, _ = await c.observe()
+        if reason == "expired":
+            c._deadline = c._clock.now() - 1
+        elif reason == "escape":
+            env.esc()
+            await asyncio.sleep(0)
+        elif reason == "monitor":
+            c._monitor.error = "failure"
+        else:
+            post = env.sink.post
+
+            def interrupt(event):
+                post(event)
+                env.key("mouse_down", None, 2)
+
+            env.sink.post = interrupt
+        with pytest.raises((ValueError, RuntimeError)):
+            await c.act(info["frame_id"], ["move 10 10", 'type "unexpected"'], "edit test document")
+        assert len(env.sink.posted) == (1 if reason == "user" else 0)
+        assert not (await c.status())["input_approved"]
+        assert not (await c.status())["input_displays"]
+        await c.stop()
 
     asyncio.run(go())
 
@@ -321,7 +462,18 @@ def test_stop_cancels_pending_sharing_chooser(env, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "reply", [b"{}", b'{"answer":"timeout"}', b'{"answer":"allow","minutes":999}', b'{"answer":"allow","minutes":true}']
+    "reply",
+    [
+        b"{}",
+        b"null",
+        b'{"answer":"timeout"}',
+        b'{"answer":"allow","minutes":999}',
+        b'{"answer":"allow","minutes":true}',
+        b'{"answer":"allow_control","minutes":0}',
+        b'{"answer":"allow_control","minutes":60,"all":"true"}',
+        b'{"answer":"allow_control","minutes":60,"details":1}',
+        b'{"answer":"declined","minutes":480,"all":true}',
+    ],
 )
 def test_chooser_fails_closed(monkeypatch, reply):
     class Process:

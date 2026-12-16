@@ -33,7 +33,9 @@ def test_desktop_tool_contract_and_shutdown():
                 "freefall_stop",
                 "freefall_status",
             }
-            assert schemas["freefall_observe"]["properties"]["display"]["default"] == 0
+            observe = schemas["freefall_observe"]["properties"]
+            assert set(observe) == {"display"}
+            assert observe["display"]["default"] == 0
             act = schemas["freefall_act"]
             assert set(act["required"]) == {"frame_id", "lines", "intent"}
             assert act["properties"]["lines"]["maxItems"] == 8

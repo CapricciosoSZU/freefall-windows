@@ -36,8 +36,8 @@ Open a new Codex conversation. Ask for **Freefall status and displays only**. A 
 ### First session
 
 1. Open a blank text editor on the intended screen. Hide private content. Ask Codex to observe that screen with Freefall.
-2. In **Freefall · Codex**, choose **5, 15, 30, 60, 120, 240 or 480 minutes**. The initial selection is 60 minutes. For both displays, select the listed displays option. For native controls, enable foreground hints. Choose **Allow sharing**. The dialog expires after 90 seconds.
-3. Bring the editor to the front within two seconds, then let the screen settle. Ask Codex to type a short test line. Check the command and destination in the separate input prompt. Input prompts expire after 55 seconds. Switching displays requires renewed input approval.
+2. In **Freefall · Codex**, choose a duration (default 60 minutes, maximum 480). Only the requested display is selected initially. To include all listed displays, enable display switching. Choose **Share and control** to approve screenshots and ordinary foreground input on the selected displays together. Choose **Share only** to review input separately on first use and after switching displays. Closing the dialog or waiting 90 seconds declines sharing.
+3. Bring the editor to the front within two seconds, then let the screen settle. Changes in focus or screen content require a fresh observation. Routine input on approved displays keeps its grant. Actions flagged for review still need individual confirmation, with a 55-second timeout. Grants expire when sharing ends or the connection closes.
 4. Verify the result in the next screenshot. Ask Codex to call `freefall_stop` when finished. **Press Esc twice within one second to stop** during an active session. Manual input interrupts a running batch.
 
 ### Tool reference
@@ -45,7 +45,7 @@ Open a new Codex conversation. Ask for **Freefall status and displays only**. A 
 | Tool | Result |
 | --- | --- |
 | `freefall_displays` | Display IDs, sizes and primary flag. No screenshot. |
-| `freefall_status` | Time remaining, approved display IDs, input state, hints and supported commands. |
+| `freefall_status` | Time remaining, shared displays, displays approved for input (`input_displays`), hints and supported commands. |
 | `freefall_observe` | One full-display JPEG, a frame ID, keyboard location check and optional window hints. Display 0 selects the primary monitor. |
 | `freefall_act` | One to eight commands with a stated intent. A frame is single-use and expires within 60 seconds. |
 | `freefall_stop` | Ends this connection's grant, invalidates the frame and releases held input. |

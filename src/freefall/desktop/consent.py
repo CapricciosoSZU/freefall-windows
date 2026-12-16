@@ -54,12 +54,14 @@ def choose(request):
     target = request["display"]
     ids = ", ".join(str(i) for i in request["ids"])
     label(f"Freefall   /   Codex     ·     {tr('Display', '显示器')} {target}", 10, True, "#126a61")
-    label(tr("Share this display with Codex?", "允许 Codex 查看这块屏幕吗？"), 16, True)
+    # A running, older MCP process may load this file after an upgrade.
+    # Offer joint consent only if the caller understands the new answer.
+    offer_control = request.get("offer_control") is True
+    label(tr("Share with Codex?", "允许 Codex 共享屏幕吗？"), 16, True)
     label(
         tr(
-            "Each request sends a full screenshot to this chat. Hide private information first. "
-            "Mouse and keyboard input require another confirmation.",
-            "每次请求都会将整屏截图发送到当前对话。请先隐藏敏感内容。鼠标和键盘操作需要另行确认。",
+            "Each request sends a full screenshot to this chat. Hide private information first.",
+            "每次请求都会将整屏截图发送到当前对话。请先隐藏敏感内容。",
         )
     )
     duration = tk.StringVar(root, value=str(DEFAULT_MINUTES))
@@ -93,6 +95,17 @@ def choose(request):
     check(
         tr("Include the foreground window title and visible control hints", "附带前台窗口标题和可见控件提示"), details
     )
+    if offer_control:
+        label(
+            tr(
+                "Share and control lets Codex click, type and use shortcuts in foreground windows on all selected "
+                "displays for the chosen time. Sensitive actions can still prompt. Share only asks before first input.",
+                "“共享并控制”允许 Codex 在选定时长内，对所选屏幕的前台窗口点击、打字和使用快捷键。"
+                "敏感操作仍需确认。选“仅共享”时，首次操作键鼠会另行询问。",
+            )
+        )
+    else:
+        label(tr("Mouse and keyboard input require another confirmation.", "鼠标和键盘操作需要另行确认。"))
     label(
         tr("Double-tap Esc to stop. Closing this window declines.", "连按两次 Esc 可结束共享。关闭本窗口视为拒绝。"),
         9,
@@ -103,8 +116,8 @@ def choose(request):
     result = {"answer": "declined"}
 
     def finish(answer):
-        if answer == "allow" and time.monotonic() < deadline:
-            result.update(answer="allow", minutes=int(duration.get()), all=all_screens.get(), details=details.get())
+        if (answer == "allow" or (offer_control and answer == "allow_control")) and time.monotonic() < deadline:
+            result.update(answer=answer, minutes=int(duration.get()), all=all_screens.get(), details=details.get())
         elif answer == "timeout":
             result.update(answer="timeout")
         root.destroy()
@@ -113,7 +126,12 @@ def choose(request):
     row.pack(fill="x", pady=(6, 0))
     decline = ttk.Button(row, text=tr("Decline", "拒绝"), command=lambda: finish("declined"))
     decline.pack(side="left")
-    ttk.Button(row, text=tr("Allow sharing", "允许共享"), command=lambda: finish("allow")).pack(side="right")
+    if offer_control:
+        ttk.Button(row, text=tr("Share and control", "共享并控制"), command=lambda: finish("allow_control")).pack(
+            side="right", padx=(round(10 * dpi), 0)
+        )
+    share_text = tr("Share only", "仅共享") if offer_control else tr("Allow sharing", "允许共享")
+    ttk.Button(row, text=share_text, command=lambda: finish("allow")).pack(side="right")
     root.protocol("WM_DELETE_WINDOW", lambda: finish("declined"))
     root.bind("<Escape>", lambda event: finish("declined"))
     root.update_idletasks()

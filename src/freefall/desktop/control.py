@@ -37,7 +37,7 @@ ALLOWED = {"move", "click", "double", "drag", "scroll", "press", "type", "wait"}
 
 
 class UnstableFrame(RuntimeError):
-    """Discard a moving frame without re-prompting or sending input."""
+    """Discard this frame and any remaining commands. A fresh observation is required."""
 
 
 async def _choose(display, screens):
@@ -46,6 +46,7 @@ async def _choose(display, screens):
         display=display.display_id,
         ids=[d.display_id for d in screens],
         bounds=[display.x, display.y, display.width_pt, display.height_pt],
+        offer_control=True,
     )
     proc = await asyncio.create_subprocess_exec(
         sys.executable,
@@ -68,12 +69,16 @@ async def _choose(display, screens):
     if proc.returncode:
         raise RuntimeError("Sharing dialog failed. Check Python's Tcl/Tk installation.")
     decision = json.loads(out)
+    if not isinstance(decision, dict):
+        raise PermissionError("Invalid sharing response.")
     if decision.get("answer") == "timeout":
         raise PermissionError("共享弹窗已超时。请勿自动重试。")
     if (
-        decision.get("answer") != "allow"
+        decision.get("answer") not in ("allow", "allow_control")
         or type(decision.get("minutes")) is not int
         or decision["minutes"] not in DURATIONS
+        or type(decision.get("all", False)) is not bool
+        or type(decision.get("details", False)) is not bool
     ):
         raise PermissionError("未获共享授权。请勿自动重试。")
     return decision
@@ -150,7 +155,7 @@ class Controller:
         self._details = False
         self._chooser = None
         self._monitor = None
-        self._live = False
+        self._input_scope: tuple[DisplayGeometry, ...] = ()
         self._activity = 0
         self._deadline = 0.0
         self._timer: asyncio.TimerHandle | None = None
@@ -158,6 +163,10 @@ class Controller:
 
     async def displays(self) -> list[dict]:
         return [_display_info(d) for d in list_displays()]
+
+    @property
+    def _input_approved(self) -> bool:
+        return self._display is not None and self._display in self._input_scope
 
     async def status(self) -> dict:
         """Report this connection's grants without opening a dialog or reading the desktop."""
@@ -167,7 +176,8 @@ class Controller:
             active=active,
             seconds_left=remaining if active else 0,
             displays=[s.display_id for s in self._scope] if active else [],
-            input_approved=active and self._live,
+            input_approved=active and self._input_approved,
+            input_displays=[s.display_id for s in self._input_scope] if active else [],
             window_hints=active and self._details,
             sharing_minutes=list(DURATIONS),
             commands=sorted(ALLOWED),
@@ -193,7 +203,7 @@ class Controller:
         self._snapshot = self._display = None
         self._scope = ()
         self._details = False
-        self._live = False
+        self._input_scope = ()
         if self._executor:
             self._executor.release_all()
         if self._monitor:
@@ -233,6 +243,9 @@ class Controller:
         if self._kill.stopped or list_displays() != screens:
             raise RuntimeError("Sharing stopped or the display layout changed.")
         self._scope = tuple(screens) if grant.get("all") is True else (display,)
+        # Only the explicit local control button covers every selected display.
+        # A later input prompt with a command preview covers just the current display.
+        self._input_scope = self._scope if grant.get("answer") == "allow_control" else ()
         self._details = grant.get("details") is True
         duration = grant["minutes"] * 60
         self._deadline = self._clock.now() + duration
@@ -265,7 +278,8 @@ class Controller:
                     await self._begin(chosen, screens)
                 if self._display != chosen:
                     self._display = chosen
-                    self._live = False
+                    if chosen not in self._input_scope:
+                        self._input_scope = ()
                 self._check()
                 if chosen not in list_displays():
                     raise RuntimeError("Display changed before capture.")
@@ -301,15 +315,10 @@ class Controller:
 
     def _fresh(self, snap: Snapshot) -> None:
         self._check()
-        if (
-            not snap.focus
-            or windows.foreground() != snap.focus
-            or self._activity != snap.activity
-            or self._clock.now() - snap.frame.t >= FRAME_SECONDS
-            or windows.modifiers_down()
-            or self._display not in list_displays()
-        ):
-            raise RuntimeError("Frame is stale or focus changed. Observe again before acting.")
+        if self._display not in list_displays() or self._activity != snap.activity or windows.modifiers_down():
+            raise RuntimeError("Display or user input changed. Observe again before acting.")
+        if not snap.focus or windows.foreground() != snap.focus or self._clock.now() - snap.frame.t >= FRAME_SECONDS:
+            raise UnstableFrame("Frame is stale or focus changed. Observe again before acting.")
 
     async def _authorize(self, snap: Snapshot, commands: list[Command], intent: str):
         gate = SafetyGate(LocalDecider(), live=True, platform="windows", confirmations=True)
@@ -322,13 +331,13 @@ class Controller:
                 raise PermissionError(f"Freefall refused input: {verdict.reason}")
             verdicts.append(verdict)
         reasons = [v.reason for v in verdicts if v.action == "confirm"]
-        if not self._live or reasons:
+        if not self._input_approved or reasons:
             remaining = int(self._deadline - self._clock.now())
             display = self._display.display_id
             if _chinese():
                 intro = (
                     "此操作需要再次确认。"
-                    if self._live
+                    if self._input_approved
                     else (
                         f"允许 Codex 在本次共享期间操作显示器 {display} 的前台鼠标和键盘吗？"
                         f"\n剩余共享时间约 {remaining} 秒。切换屏幕将再次询问。"
@@ -339,7 +348,7 @@ class Controller:
             else:
                 intro = (
                     "Confirm this action?"
-                    if self._live
+                    if self._input_approved
                     else (
                         f"Allow Codex to control the mouse and keyboard on display {display} for this session?"
                         f"\nAbout {remaining} seconds left. Switching displays prompts again."
@@ -358,11 +367,12 @@ class Controller:
                 + reminder
             )
             self._fresh(snap)
-            self._live = True
+            if not self._input_approved:
+                self._input_scope = (self._display,)
 
         async def confirmed(cmd, verdict):
             # Approval only covers the exact pre-assessed commands above.
-            return bool(reasons) and self._live and verdict.reason in reasons
+            return bool(reasons) and self._input_approved and verdict.reason in reasons
 
         gate.confirm = confirmed
         for command, verdict in zip(commands, verdicts):
@@ -398,8 +408,10 @@ class Controller:
                 self._executor = executor
                 for cmd in commands:
                     self._check()
-                    if windows.foreground() != snap.focus or windows.modifiers_down():
-                        raise RuntimeError("Foreground or modifier state changed. Observe again.")
+                    if windows.modifiers_down():
+                        raise RuntimeError("Modifier state changed. Observe again.")
+                    if windows.foreground() != snap.focus:
+                        raise UnstableFrame(f"{completed} complete commands. Foreground changed. Observe again.")
                     result = await executor.execute(cmd, snap.frame)
                     if result.error or not result.injected:
                         raise RuntimeError(result.error or "Windows did not accept input.")
@@ -407,8 +419,10 @@ class Controller:
                 self._check()
                 return {"completed": completed, "verified": False, "next": "Observe to verify the result."}
             except UnstableFrame:
-                # Only raised during the preflight check. No command has run.
-                self._live = False
+                # A changing window consumes the frame, not the user's display grant.
+                # Never retain an action-specific confirmation or replay the batch.
+                if self._kill.stopped or self._activity != snap.activity:
+                    self._revoke()
                 raise
             except asyncio.CancelledError:
                 self._revoke()
